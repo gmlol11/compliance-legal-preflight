@@ -33,6 +33,14 @@ def _patterns(*raw: str) -> list[re.Pattern[str]]:
     return [re.compile(p, re.IGNORECASE) for p in raw]
 
 
+GUARANTEE_CONTEXT_PATTERNS = _patterns(
+    r"гарант",  # гарантия / гарантируем / гарантированный
+    r"100\s*%\s*результат",
+    r"результат",
+    r"без\s+риск",
+    r"\bточно\b",
+)
+
 # Ordered so the "strongest"/most regulated categories come first. Every
 # matching category emits a claim, so order only affects emission order.
 CATEGORY_RULES: list[tuple[str, list[re.Pattern[str]]]] = [
@@ -67,16 +75,7 @@ CATEGORY_RULES: list[tuple[str, list[re.Pattern[str]]]] = [
             r"\b0\s*%",
         ),
     ),
-    (
-        GUARANTEE,
-        _patterns(
-            r"гарант",  # гарантия / гарантируем
-            r"100\s*%",
-            r"без\s+риск",
-            r"\bточно\b",
-            r"результат",
-        ),
-    ),
+    (GUARANTEE, GUARANTEE_CONTEXT_PATTERNS),
     (
         SUPERIORITY,
         _patterns(
@@ -97,7 +96,7 @@ CATEGORY_RULES: list[tuple[str, list[re.Pattern[str]]]] = [
             r"выгод",
             r"-\s*\d+\s*%",
             r"до\s*\d+\s*%",
-            r"\d+\s*%",
+            r"\d+\s*%\s*(скидк|выгод|к[эе]шб[эе]к|бонус)",
         ),
     ),
     (
@@ -141,10 +140,12 @@ CATEGORY_RULES: list[tuple[str, list[re.Pattern[str]]]] = [
 _HIGH_RISK = {MEDICAL, FINANCIAL, GUARANTEE, SUPERIORITY}
 _MEDIUM_RISK = {DISCOUNT, PRICE, PROMO}
 _NUMERIC_EVIDENCE = {DISCOUNT, PRICE}
+_PERCENT_OR_PRICE_RE = re.compile(r"\d+\s*%|\d+\s*(руб|₽)", re.IGNORECASE)
 
 _SENTENCE_SPLIT = re.compile(r"[.!?\n]+")
 _NUMBER_RE = re.compile(r"\d")
-_HAS_SIGNAL_RE = re.compile(r"\d+\s*%|\d+\s*(руб|₽)")
+_HAS_SIGNAL_RE = _PERCENT_OR_PRICE_RE
+_PERCENT_RE = re.compile(r"\d+\s*%")
 _WS_RE = re.compile(r"\s+")
 
 
@@ -173,6 +174,12 @@ def _requires_evidence(claim_type: str, has_number: bool) -> bool:
     return False
 
 
+def _has_guarantee_percent_context(fragment: str) -> bool:
+    return bool(_PERCENT_RE.search(fragment)) and any(
+        pat.search(fragment) for pat in GUARANTEE_CONTEXT_PATTERNS
+    )
+
+
 class RuleBasedClaimExtractor:
     """Extracts advertising claims from OCR text using keyword/regex rules."""
 
@@ -190,6 +197,15 @@ class RuleBasedClaimExtractor:
                 for claim_type, patterns in CATEGORY_RULES
                 if any(pat.search(fragment) for pat in patterns)
             ]
+
+            if _has_guarantee_percent_context(fragment):
+                matched_types = [
+                    claim_type
+                    for claim_type in matched_types
+                    if claim_type not in {DISCOUNT, PROMO}
+                ]
+                if GUARANTEE not in matched_types:
+                    matched_types.append(GUARANTEE)
 
             if not matched_types:
                 # Fallback: a fragment with a clear numeric signal but no known

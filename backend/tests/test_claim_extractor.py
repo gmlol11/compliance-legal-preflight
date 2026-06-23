@@ -39,6 +39,31 @@ def test_acceptance_combo_text():
     assert "call_to_action" in types
 
 
+def test_guarantee_100_percent_not_discount():
+    assert _types("Гарантия 100%") == {"guarantee"}
+    assert _types("Гарантируем 100% результат") == {"guarantee"}
+
+
+def test_discount_100_percent_still_discount():
+    types = _types("Скидка 100%")
+    assert "discount" in types
+    assert "guarantee" not in types
+
+
+def test_cashback_percent_still_financial_and_discount():
+    types = _types("Кэшбэк до 30%")
+    assert "financial" in types
+    assert "discount" in types
+    assert "guarantee" not in types
+
+
+def test_100_percent_natural_not_discount():
+    types = _types("100% натуральный состав")
+    assert "other" in types
+    assert "discount" not in types
+    assert "guarantee" not in types
+
+
 def test_no_duplicate_claims():
     claims = extractor.extract("Скидка 50%. Скидка 50%. Скидка 50%.")
     keys = [(c.claim_type, c.text.lower()) for c in claims]
@@ -52,7 +77,6 @@ def test_empty_text_returns_no_claims():
 
 
 def test_requires_evidence_rules():
-    # Guarantee always requires evidence; CTA never does.
     guarantee = next(
         c for c in extractor.extract("Гарантируем результат") if c.claim_type == "guarantee"
     )
