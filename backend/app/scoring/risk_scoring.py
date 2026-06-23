@@ -22,13 +22,25 @@ _CHECK_POINTS = {
     "passed": 0,
     "not_applicable": 0,
     "not_enough_information": 5,
-    "potential_issue": 15,
-    "failed": 25,
-    "human_review_required": 30,
+    "potential_issue": 10,
+    "failed": 15,
+    "human_review_required": 20,
 }
 
-# Points contributed by a claim, by risk level.
-_CLAIM_POINTS = {"low": 5, "medium": 12, "high": 20, "critical": 30}
+# Points contributed by a claim, by claim type. Regulated/financial claims
+# weigh more; CTA/factual add nothing.
+_CLAIM_TYPE_POINTS = {
+    "financial": 25,
+    "medical": 30,
+    "guarantee": 20,
+    "superiority": 20,
+    "discount": 10,
+    "price": 10,
+    "promo": 10,
+    "call_to_action": 0,
+    "factual": 0,
+    "other": 5,
+}
 
 
 @dataclass
@@ -73,12 +85,13 @@ class RiskScoringService:
                 )
 
         for claim in extraction.claims:
-            points = _CLAIM_POINTS.get(claim.risk_level, 5)
+            points = _CLAIM_TYPE_POINTS.get(claim.claim_type, 5)
             if claim.requires_evidence and not claim.evidence_found:
                 detail = "requires evidence, none found"
             else:
                 detail = claim.claim_type
-            risk_score += points
+            if points:
+                risk_score += points
             factors.append(
                 {
                     "type": "claim",
@@ -126,6 +139,8 @@ class RiskScoringService:
         human_review_required: bool,
     ) -> str:
         parts: list[str] = []
+        claim_types = {c.claim_type for c in extraction.claims}
+
         financial_claims = [
             c.text for c in extraction.claims if c.claim_type == "financial"
         ]
@@ -134,6 +149,14 @@ class RiskScoringService:
                 "Креатив содержит финансовое предложение и claim: "
                 + ", ".join(financial_claims) + "."
             )
+        if "medical" in claim_types:
+            parts.append("Обнаружено медицинское утверждение.")
+        if claim_types & {"superiority", "guarantee"}:
+            parts.append(
+                "Обнаружены превосходные/гарантийные утверждения, требующие подтверждения."
+            )
+        if claim_types & {"discount", "promo"}:
+            parts.append("Присутствует акция/скидка — нужно раскрыть условия.")
 
         ad_label_passed = any(
             c.rule_id == "ad_label_presence" and c.status == "passed" for c in checks
