@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+.vite/
+
+# Env files
+.env
+.env.local
+*.env.local
+
+# Uploaded files (keep the directory, ignore contents)
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
