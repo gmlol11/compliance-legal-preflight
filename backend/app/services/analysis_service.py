@@ -8,6 +8,7 @@ Each step delegates to an isolated, replaceable collaborator (processing /
 rules / scoring / reports). Swapping a mock for a real OCR/LLM/vision service
 does not require changes here beyond the collaborator wiring.
 """
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -21,12 +22,18 @@ from app.models.creative import Creative
 from app.models.extraction import DetectedClaim, ExtractedContent
 from app.models.legal import LegalCheckResult, RiskAssessment
 from app.models.report import Report
-from app.processing.mock_extractor import MockContentExtractor
+from app.processing.mock_extractor import ExtractionResult, MockContentExtractor
+from app.processing.real_image_extractor import (
+    RealImageContentExtractor,
+    merge_ocr_into_content,
+)
 from app.reports.report_builder import ReportService
 from app.rules.mock_rules import MockRulesEngine
 from app.scoring.risk_scoring import RiskScoringService
 from app.services.creative_service import CreativeService
 from app.services.file_service import FileService
+
+logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
@@ -42,6 +49,8 @@ class MockAnalysisService:
         reports: ReportService | None = None,
         creative_service: CreativeService | None = None,
         file_service: FileService | None = None,
+        real_extractor: RealImageContentExtractor | None = None,
+        use_real_ocr: bool | None = None,
     ) -> None:
         self.extractor = extractor or MockContentExtractor()
         self.rules_engine = rules_engine or MockRulesEngine()
@@ -49,6 +58,14 @@ class MockAnalysisService:
         self.reports = reports or ReportService()
         self.creative_service = creative_service or CreativeService()
         self.file_service = file_service or FileService()
+        self.real_extractor = real_extractor or RealImageContentExtractor()
+        # When None, the flag is read from settings at run time.
+        self._use_real_ocr_override = use_real_ocr
+
+    def _use_real_ocr(self) -> bool:
+        if self._use_real_ocr_override is not None:
+            return self._use_real_ocr_override
+        return get_settings().use_real_ocr
 
     # ------------------------------------------------------------------ run
     def run(self, db: Session, creative_id: uuid.UUID) -> AnalysisJob:
@@ -85,9 +102,34 @@ class MockAnalysisService:
 
         return job
 
-    def _execute_pipeline(self, db: Session, creative: Creative, job: AnalysisJob) -> None:
-        # 1. Content extraction (+ claims)
+    def _resolve_extraction(self, db: Session, creative: Creative) -> ExtractionResult:
+        """Mock extraction, optionally overlaid with real OCR text.
+
+        Real OCR only overrides ``ocr_text`` / ``headlines`` / ``cta`` /
+        ``legal_text`` when enabled, a file exists, and OCR returns non-empty
+        text. Any failure logs and keeps the mock result.
+        """
         extraction = self.extractor.extract(creative)
+        if not self._use_real_ocr():
+            return extraction
+
+        files = self.file_service.list_for_creative(db, creative.id)
+        if not files:
+            logger.info("Real OCR enabled but creative %s has no file; using mock.", creative.id)
+            return extraction
+
+        try:
+            ocr = self.real_extractor.extract(files[0].storage_path)
+        except Exception as exc:  # noqa: BLE001 - never let OCR break analysis
+            logger.exception("Real OCR raised; falling back to mock: %s", exc)
+            ocr = None
+
+        merge_ocr_into_content(extraction.content, ocr)
+        return extraction
+
+    def _execute_pipeline(self, db: Session, creative: Creative, job: AnalysisJob) -> None:
+        # 1. Content extraction (+ claims), optionally using real OCR.
+        extraction = self._resolve_extraction(db, creative)
         content = extraction.content
 
         db.add(

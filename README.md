@@ -177,6 +177,44 @@ Risk и confidence считаются раздельно. Risk-бэнды: `0–
 
 ---
 
+## Реальный OCR (экспериментально)
+
+Первый «реальный» шаг пайплайна — извлечение текста из загруженного изображения
+через Tesseract (`RealImageContentExtractor`, Pillow + pytesseract).
+
+Включается переменной окружения:
+
+```bash
+USE_REAL_OCR=true        # по умолчанию false
+OCR_LANGUAGES=rus+eng    # используются языки, доступные в Tesseract
+```
+
+Поведение:
+
+- `USE_REAL_OCR=false` (по умолчанию) — работает прежний mock-экстрактор,
+  старый flow не меняется;
+- `USE_REAL_OCR=true` + у creative есть загруженный файл — сервис открывает
+  изображение (grayscale + upscale ×2 для мелкого текста) и прогоняет OCR;
+- из OCR берутся `ocr_text`, `headlines`, `cta`, `legal_text` (простые
+  эвристики по ключевым словам); claims / rules / risk / report пока остаются
+  mock;
+- при любой ошибке OCR (нет файла, битое изображение, нет бинаря tesseract,
+  пустой результат) ошибка логируется и пайплайн **автоматически откатывается
+  на mock** — анализ не падает.
+
+OCR text отображается на report page в блоке **Extracted content**.
+
+> ⚠️ Качество OCR, особенно на мелком legal/disclaimer-тексте, пока
+> **экспериментальное**: распознавание и эвристики выделения CTA/legal могут
+> ошибаться. Это вспомогательный сигнал, а не источник истины.
+
+Docker-образ backend ставит `tesseract-ocr` с языковыми пакетами `eng` и `rus`.
+Для локального запуска без Docker установите Tesseract отдельно
+(`brew install tesseract tesseract-lang` / `apt-get install tesseract-ocr
+tesseract-ocr-rus tesseract-ocr-eng`).
+
+---
+
 ## Модели данных
 
 `Project`, `Creative`, `CreativeFile`, `AnalysisJob`, `ExtractedContent`,
@@ -213,8 +251,24 @@ npm run dev
 
 ## Чего пока нет (следующие этапы)
 
-Не реализовано намеренно: реальные OCR / Vision / LLM, видео и лендинги,
+Не реализовано намеренно: реальные Vision / LLM, видео и лендинги,
 S3-хранилище, auth и роли, внешние legal-БД, фоновые очереди (Celery/RQ через
-Redis), автоматическое юридическое одобрение, production-деплой.
+Redis), автоматическое юридическое одобрение, production-деплой. Реальный OCR
+есть, но пока экспериментальный (см. раздел выше), а claims / rules / risk /
+report остаются mock.
 
 Документация по продукту и архитектуре — в каталоге [`docs/`](docs).
+
+---
+
+## Тесты backend
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+pytest
+```
+
+Покрывают эвристики OCR, устойчивость экстрактора к отсутствующему/битому файлу
+и fallback на mock (включая поведение при `USE_REAL_OCR=false`). Бинарь
+Tesseract для тестов не требуется.
