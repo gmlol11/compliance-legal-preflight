@@ -32,6 +32,8 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       UPLOAD_DIR: ${UPLOAD_DIR:-/app/storage/uploads}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      USE_REAL_OCR: ${USE_REAL_OCR:-false}
+      OCR_LANGUAGES: ${OCR_LANGUAGES:-rus+eng}
     ports:
       - "8000:8000"
     volumes:

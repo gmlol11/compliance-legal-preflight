@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     # Mock pipeline metadata
     pipeline_version: str = "mock-v1"
 
+    # OCR — when enabled, the analysis pipeline tries RealImageContentExtractor
+    # and falls back to the mock extractor on any failure / empty result.
+    use_real_ocr: bool = False
+    ocr_languages: str = "rus+eng"
+    # Optional explicit path to the tesseract binary (usually auto-detected).
+    tesseract_cmd: str | None = None
+
     # CORS — comma separated list of allowed frontend origins
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

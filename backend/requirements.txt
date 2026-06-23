@@ -7,3 +7,5 @@ pydantic==2.8.2
 pydantic-settings==2.3.4
 python-multipart==0.0.9
 redis==5.0.7
+pillow==10.4.0
+pytesseract==0.3.13
