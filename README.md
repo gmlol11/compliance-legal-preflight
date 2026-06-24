@@ -126,7 +126,7 @@ POST   /creatives/{creative_id}/review-decisions
 │   │   ├── services     # бизнес-логика (Project/Creative/File/Analysis/Review)
 │   │   ├── storage      # абстракция файлового хранилища (LocalFileStorage)
 │   │   ├── processing   # MockContentExtractor (заглушка OCR/Vision/LLM)
-│   │   ├── rules        # MockRulesEngine (legal-проверки)
+│   │   ├── rules        # LegalRulesEngine + seed_rules (legal-проверки)
 │   │   ├── scoring      # RiskScoringService (risk + confidence)
 │   │   ├── reports      # ReportService (markdown + json payload)
 │   │   └── main.py      # сборка FastAPI app, CORS, error handlers
@@ -160,10 +160,11 @@ POST   /creatives/{creative_id}/review-decisions
 
 ```text
 AnalysisJob (running)
-  → ExtractedContent + DetectedClaim       (processing/mock_extractor.py)
-  → LegalCheckResult                       (rules/mock_rules.py)
-  → RiskAssessment (risk + confidence)     (scoring/risk_scoring.py)
-  → Report (markdown + json)               (reports/report_builder.py)
+  → ExtractedContent      (mock_extractor.py / real OCR за USE_REAL_OCR)
+  → DetectedClaim         (claim_extractor.py — rule-based, mock fallback)
+  → LegalCheckResult      (rules/legal_rules_engine.py — seed-правила + claims)
+  → RiskAssessment        (scoring/risk_scoring.py — risk + confidence)
+  → Report                (reports/report_builder.py — markdown + json)
   → AnalysisJob (completed)
   → Creative.status = analyzed | legal_review_required
 ```
@@ -215,6 +216,76 @@ tesseract-ocr-rus tesseract-ocr-eng`).
 
 ---
 
+## Claim extraction
+
+После извлечения текста (mock или OCR) пайплайн прогоняет
+`RuleBasedClaimExtractor` ([processing/claim_extractor.py](backend/app/processing/claim_extractor.py))
+по `ocr_text` и заменяет mock-claims на реальные, если что-то нашлось. Если
+совпадений нет — остаются прежние mock-claims, старый flow не ломается.
+
+> ℹ️ Это **rule-based MVP на ключевых словах и regex, а не LLM**. Разбор
+> устойчив, детерминирован и объясним, но не понимает контекст и может
+> ошибаться на формулировках вне словарей.
+
+Поддерживаемые типы claims: `price`, `discount`, `promo`, `financial`,
+`medical`, `guarantee`, `superiority`, `call_to_action`, `factual`, `other`.
+
+Логика:
+
+- текст разбивается на строки и предложения; каждый фрагмент классифицируется
+  по словарям (один фрагмент может дать несколько claims), дубли убираются;
+- `requires_evidence = true` для superiority / guarantee / financial / medical
+  и для discount / price с числом; для CTA — `false`;
+- `risk_level`: high для medical / financial / guarantee / superiority,
+  medium для discount / price / promo, low для CTA / factual;
+- `confidence`: 0.85 для совпадения по словарю, 0.65 для fallback `other`.
+
+Найденные claims влияют на дальнейшие шаги (legal checks и risk score).
+
+---
+
+## Legal rules engine v1
+
+Проверки выполняет structured `LegalRulesEngine`
+([rules/legal_rules_engine.py](backend/app/rules/legal_rules_engine.py)),
+который применяет декларативный seed-пак правил
+([rules/seed_rules.py](backend/app/rules/seed_rules.py)). Это MVP-движок на
+правилах (не LLM); прежний ad-hoc `mock_rules.py` оставлен как тонкий
+compat-shim.
+
+Каждое правило в seed-паке описано структурой `rule_id / title / category /
+channels / trigger {claim_types, keywords, requires_channel} / severity /
+human_review_default / message_template / recommendation_template`.
+
+Движок принимает контекст creative, `ExtractedContent` и список claims и
+возвращает `LegalCheckResult`-совместимые объекты. Стартовые правила:
+
+| rule_id | как срабатывает |
+| --- | --- |
+| `ad_label_presence` | ищет «реклама» в тексте; `failed` для internet/social при отсутствии |
+| `advertiser_info_presence` | ищет ООО/ИП/ИНН/ОГРН/рекламодатель |
+| `erid_presence_for_internet` | только internet/social; `failed` при отсутствии `erid`/токена |
+| `legal_text_presence` | наличие legal_text |
+| `legal_text_readability` | по `readability_json` (high → passed, medium/low → potential_issue) |
+| `superiority_claim_requires_evidence` | по claim_type `superiority` |
+| `guarantee_claim_requires_evidence` | по claim_type `guarantee` |
+| `promo_conditions_presence` | по claim_types `discount`/`promo`/`price` |
+| `financial_claim_requires_review` | по `financial` → `human_review_required` |
+| `medical_claim_requires_review` | по `medical` → `human_review_required` |
+
+Проверки зависят от OCR-текста, канала и найденных claims, а не от жёсткого
+набора. Если ничего специфичного не сработало, всегда остаются базовые
+presence-проверки. В отчёте показываются `rule_id`, `title`, `message` и
+`recommendation` каждой проверки.
+
+**Risk score** ([scoring/risk_scoring.py](backend/app/scoring/risk_scoring.py))
+использует `status` и `severity` проверок (human_review +20, failed +15,
+potential_issue +10, плюс бонус за severity high/critical) и веса по типам
+claims (financial +25, medical +30, guarantee/superiority +20,
+discount/price/promo +10); итог ограничен 100.
+
+---
+
 ## Модели данных
 
 `Project`, `Creative`, `CreativeFile`, `AnalysisJob`, `ExtractedContent`,
@@ -254,8 +325,9 @@ npm run dev
 Не реализовано намеренно: реальные Vision / LLM, видео и лендинги,
 S3-хранилище, auth и роли, внешние legal-БД, фоновые очереди (Celery/RQ через
 Redis), автоматическое юридическое одобрение, production-деплой. Реальный OCR
-есть, но пока экспериментальный (см. раздел выше), а claims / rules / risk /
-report остаются mock.
+есть, но экспериментальный; claim extraction, legal checks и risk scoring —
+rule-based (не LLM). LLM-слой для контекстного понимания claims и формулировок —
+следующий шаг.
 
 Документация по продукту и архитектуре — в каталоге [`docs/`](docs).
 

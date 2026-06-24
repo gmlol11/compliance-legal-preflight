@@ -9,6 +9,11 @@ const STATUS_COLORS: Record<string, string> = {
   not_enough_information: "var(--muted)",
 };
 
+function ruleTitle(check: LegalCheckResult): string {
+  const title = (check.evidence_json as { title?: unknown })?.title;
+  return typeof title === "string" ? title : "";
+}
+
 export function LegalChecksTable({ checks }: { checks: LegalCheckResult[] }) {
   if (checks.length === 0) {
     return <p className="muted">Проверки не выполнялись.</p>;
@@ -28,7 +33,8 @@ export function LegalChecksTable({ checks }: { checks: LegalCheckResult[] }) {
         {checks.map((check) => (
           <tr key={check.id}>
             <td>
-              <code>{check.rule_id}</code>
+              {ruleTitle(check) && <div>{ruleTitle(check)}</div>}
+              <code className="small muted">{check.rule_id}</code>
             </td>
             <td>
               <span
