@@ -126,7 +126,7 @@ POST   /creatives/{creative_id}/review-decisions
 │   │   ├── services     # бизнес-логика (Project/Creative/File/Analysis/Review)
 │   │   ├── storage      # абстракция файлового хранилища (LocalFileStorage)
 │   │   ├── processing   # MockContentExtractor (заглушка OCR/Vision/LLM)
-│   │   ├── rules        # MockRulesEngine (legal-проверки)
+│   │   ├── rules        # LegalRulesEngine + seed_rules (legal-проверки)
 │   │   ├── scoring      # RiskScoringService (risk + confidence)
 │   │   ├── reports      # ReportService (markdown + json payload)
 │   │   └── main.py      # сборка FastAPI app, CORS, error handlers
@@ -162,7 +162,7 @@ POST   /creatives/{creative_id}/review-decisions
 AnalysisJob (running)
   → ExtractedContent      (mock_extractor.py / real OCR за USE_REAL_OCR)
   → DetectedClaim         (claim_extractor.py — rule-based, mock fallback)
-  → LegalCheckResult      (rules/mock_rules.py — зависит от найденных claims)
+  → LegalCheckResult      (rules/legal_rules_engine.py — seed-правила + claims)
   → RiskAssessment        (scoring/risk_scoring.py — risk + confidence)
   → Report                (reports/report_builder.py — markdown + json)
   → AnalysisJob (completed)
@@ -240,16 +240,49 @@ tesseract-ocr-rus tesseract-ocr-eng`).
   medium для discount / price / promo, low для CTA / factual;
 - `confidence`: 0.85 для совпадения по словарю, 0.65 для fallback `other`.
 
-Найденные claims влияют на дальнейшие шаги:
+Найденные claims влияют на дальнейшие шаги (legal checks и risk score).
 
-- **legal checks** ([rules/mock_rules.py](backend/app/rules/mock_rules.py)):
-  financial → `financial_claim_requires_review`, medical →
-  `medical_claim_requires_review`, superiority/guarantee →
-  `claim_requires_evidence`, discount/promo → `promo_conditions_check`
-  (базовые `ad_label_presence` и `legal_text_readability` сохраняются);
-- **risk score** ([scoring/risk_scoring.py](backend/app/scoring/risk_scoring.py)):
-  financial +25, medical +30, guarantee/superiority +20, discount/price/promo
-  +10, каждая проверка `human_review_required` +20; итог ограничен 100.
+---
+
+## Legal rules engine v1
+
+Проверки выполняет structured `LegalRulesEngine`
+([rules/legal_rules_engine.py](backend/app/rules/legal_rules_engine.py)),
+который применяет декларативный seed-пак правил
+([rules/seed_rules.py](backend/app/rules/seed_rules.py)). Это MVP-движок на
+правилах (не LLM); прежний ad-hoc `mock_rules.py` оставлен как тонкий
+compat-shim.
+
+Каждое правило в seed-паке описано структурой `rule_id / title / category /
+channels / trigger {claim_types, keywords, requires_channel} / severity /
+human_review_default / message_template / recommendation_template`.
+
+Движок принимает контекст creative, `ExtractedContent` и список claims и
+возвращает `LegalCheckResult`-совместимые объекты. Стартовые правила:
+
+| rule_id | как срабатывает |
+| --- | --- |
+| `ad_label_presence` | ищет «реклама» в тексте; `failed` для internet/social при отсутствии |
+| `advertiser_info_presence` | ищет ООО/ИП/ИНН/ОГРН/рекламодатель |
+| `erid_presence_for_internet` | только internet/social; `failed` при отсутствии `erid`/токена |
+| `legal_text_presence` | наличие legal_text |
+| `legal_text_readability` | по `readability_json` (high → passed, medium/low → potential_issue) |
+| `superiority_claim_requires_evidence` | по claim_type `superiority` |
+| `guarantee_claim_requires_evidence` | по claim_type `guarantee` |
+| `promo_conditions_presence` | по claim_types `discount`/`promo`/`price` |
+| `financial_claim_requires_review` | по `financial` → `human_review_required` |
+| `medical_claim_requires_review` | по `medical` → `human_review_required` |
+
+Проверки зависят от OCR-текста, канала и найденных claims, а не от жёсткого
+набора. Если ничего специфичного не сработало, всегда остаются базовые
+presence-проверки. В отчёте показываются `rule_id`, `title`, `message` и
+`recommendation` каждой проверки.
+
+**Risk score** ([scoring/risk_scoring.py](backend/app/scoring/risk_scoring.py))
+использует `status` и `severity` проверок (human_review +20, failed +15,
+potential_issue +10, плюс бонус за severity high/critical) и веса по типам
+claims (financial +25, medical +30, guarantee/superiority +20,
+discount/price/promo +10); итог ограничен 100.
 
 ---
 

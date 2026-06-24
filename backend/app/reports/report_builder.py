@@ -7,7 +7,7 @@ orchestrator so report formatting can evolve independently.
 from dataclasses import dataclass
 
 from app.processing.mock_extractor import ExtractionResult
-from app.rules.mock_rules import LegalCheckData
+from app.rules.legal_rules_engine import LegalCheckData
 from app.scoring.risk_scoring import RiskResult
 
 _STATUS_LABELS = {
@@ -130,8 +130,9 @@ class ReportService:
         lines.append("")
         for check in checks:
             label = _STATUS_LABELS.get(check.status, check.status)
+            title = getattr(check, "title", "") or check.rule_id
             lines.append(
-                f"- `{check.rule_id}` — {label} (severity: {check.severity})"
+                f"- **{title}** `{check.rule_id}` — {label} (severity: {check.severity})"
             )
             lines.append(f"  - {check.message}")
             if check.recommendation:
@@ -213,6 +214,7 @@ class ReportService:
             "legal_checks": [
                 {
                     "rule_id": c.rule_id,
+                    "title": getattr(c, "title", ""),
                     "status": c.status,
                     "severity": c.severity,
                     "confidence": c.confidence,

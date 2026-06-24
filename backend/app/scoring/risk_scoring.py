@@ -12,7 +12,7 @@ is reproducible, and isolated so it can be swapped/extended independently.
 from dataclasses import dataclass, field
 
 from app.processing.mock_extractor import ExtractionResult
-from app.rules.mock_rules import LegalCheckData
+from app.rules.legal_rules_engine import LegalCheckData
 
 # Risk bands (matches docs/07-risk-scoring.md and README).
 _RISK_BANDS = [(20, "low"), (50, "medium"), (75, "high"), (100, "critical")]
@@ -26,6 +26,9 @@ _CHECK_POINTS = {
     "failed": 15,
     "human_review_required": 20,
 }
+
+# Extra points added to a non-passing check based on its severity.
+_SEVERITY_BONUS = {"low": 0, "medium": 0, "high": 5, "critical": 10}
 
 # Points contributed by a claim, by claim type. Regulated/financial claims
 # weigh more; CTA/factual add nothing.
@@ -72,6 +75,8 @@ class RiskScoringService:
 
         for check in checks:
             points = _CHECK_POINTS.get(check.status, 10)
+            if check.status not in ("passed", "not_applicable"):
+                points += _SEVERITY_BONUS.get(check.severity, 0)
             if points:
                 risk_score += points
                 factors.append(

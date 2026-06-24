@@ -29,7 +29,7 @@ from app.processing.real_image_extractor import (
     merge_ocr_into_content,
 )
 from app.reports.report_builder import ReportService
-from app.rules.mock_rules import MockRulesEngine
+from app.rules.legal_rules_engine import LegalRulesEngine
 from app.scoring.risk_scoring import RiskScoringService
 from app.services.creative_service import CreativeService
 from app.services.file_service import FileService
@@ -45,7 +45,7 @@ class MockAnalysisService:
     def __init__(
         self,
         extractor: MockContentExtractor | None = None,
-        rules_engine: MockRulesEngine | None = None,
+        rules_engine: LegalRulesEngine | None = None,
         scoring: RiskScoringService | None = None,
         reports: ReportService | None = None,
         creative_service: CreativeService | None = None,
@@ -55,7 +55,7 @@ class MockAnalysisService:
         use_real_ocr: bool | None = None,
     ) -> None:
         self.extractor = extractor or MockContentExtractor()
-        self.rules_engine = rules_engine or MockRulesEngine()
+        self.rules_engine = rules_engine or LegalRulesEngine()
         self.scoring = scoring or RiskScoringService()
         self.reports = reports or ReportService()
         self.creative_service = creative_service or CreativeService()
@@ -178,9 +178,12 @@ class MockAnalysisService:
                 )
             )
 
-        # 2. Legal rule matching
-        checks = self.rules_engine.evaluate(creative, extraction)
+        # 2. Legal rule matching (structured rules engine)
+        checks = self.rules_engine.evaluate(creative, content, extraction.claims)
         for check in checks:
+            # LegalCheckResult has no dedicated title column; keep the rule title
+            # in evidence_json so the API/report can surface it.
+            evidence = {**check.evidence_json, "title": check.title}
             db.add(
                 LegalCheckResult(
                     creative_id=creative.id,
@@ -191,7 +194,7 @@ class MockAnalysisService:
                     confidence=check.confidence,
                     message=check.message,
                     recommendation=check.recommendation,
-                    evidence_json=check.evidence_json,
+                    evidence_json=evidence,
                 )
             )
 
